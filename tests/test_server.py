@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from commit_check.config_merger import get_default_config
 from mcp.server.mcpserver.exceptions import ToolError
 
 from commit_check_mcp import server
@@ -891,7 +892,7 @@ class TestDescribeValidationRules:
 
     def test_inline_warn_is_reported_with_the_default_sections(self) -> None:
         result = server.describe_validation_rules(config={"warn": ["message"]})
-        assert set(result["config"]) == {"commit", "branch", "push", "tag", "files", "warn"}
+        assert set(result["config"]) == {*get_default_config(), "warn"}
         assert result["config"]["warn"] == ["message"]
 
 
