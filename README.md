@@ -5,7 +5,7 @@
   <img src="https://raw.githubusercontent.com/commit-check/.github/main/branding/banner-light.png" alt="Commit Check">
 </picture>
 
-**Catch bad commits before they merge — inside your AI agent.**
+**Catch bad commits, human or AI — inside your AI agent.**
 
 [![PyPI](https://img.shields.io/pypi/v/commit-check-mcp?labelColor=0b1620&logo=pypi&logoColor=white&color=2c9ccd)](https://pypi.org/project/commit-check-mcp/)
 [![CI](https://img.shields.io/github/actions/workflow/status/commit-check/commit-check-mcp/ci.yml?branch=main&labelColor=0b1620&label=CI)](https://github.com/commit-check/commit-check-mcp/actions/workflows/ci.yml)
