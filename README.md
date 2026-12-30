@@ -99,6 +99,10 @@ Every tool but `server_health` also takes:
   relative paths resolve from `repo_path`.
 - `config` — inline overrides merged on top, e.g. `{"commit": {"require_body": true}}`.
 
+The server applies built-in defaults, the config file, `CCHK_*` variables in the
+server's environment, then inline `config`, in that order. Pass the same variables
+to the server as to the CLI. Use `describe_validation_rules` to check the result.
+
 No tool changes the working tree or the commits. `validate_push_safety` and
 `validate_repository_state` may run `git fetch` to resolve a SHA, so only they
 are annotated as not read-only; a client that gates on MCP tool hints can
@@ -157,6 +161,7 @@ Every `validate_*` tool returns the shape `commit-check --format json` prints:
 {
   "status": "pass|fail|skip",
   "warnings": 0,
+  "notices": [],
   "checks": [
     {
       "rule_id": "CC001",
@@ -175,9 +180,10 @@ Every `validate_*` tool returns the shape `commit-check --format json` prints:
 
 - Only `fail` is a rejection. `skip` means nothing was validated — never read
   it as approval — and `warn` is reported without failing the run. With
-  commit-check 2.19.0 or later, a skipped check names why in `reason`, e.g.
-  `"author dependabot[bot] is in [commit].ignore_authors"`; older releases
-  leave the field out.
+  a skipped check, `reason` explains why.
+- The validation tools and `describe_validation_rules` return `notices` with a
+  `setting` and `message` for each environment setting commit-check reports as
+  ignored. If the installed version rejects a value, the tool returns an error.
 - On `fail`, apply a non-empty `fix` verbatim, otherwise follow `suggest`,
   then validate again. The server's instructions teach the agent this loop.
 - A call that cannot run at all — an empty `message`, a `repo_path` that does

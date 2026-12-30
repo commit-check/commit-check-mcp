@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from commit_check.config_merger import get_default_config
+from commit_check.config_merger import ConfigMerger, get_default_config
 from mcp.server.mcpserver.exceptions import ToolError
 
 from commit_check_mcp import server
@@ -854,8 +854,74 @@ class TestValidateRepositoryState:
 
 
 # ---------------------------------------------------------------------------
-# describe_validation_rules  (MCP tool)
+# Configuration shared by the MCP tools
 # ---------------------------------------------------------------------------
+
+class TestEnvironmentConfig:
+    def test_environment_overrides_file_but_not_inline_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "cchk.toml").write_text(
+            "[commit]\nsubject_max_length = 50\nsubject_min_length = 4\n"
+        )
+        monkeypatch.setenv("CCHK_SUBJECT_MAX_LENGTH", "10")
+        message = "feat: a subject longer than ten"
+        rules = server.describe_validation_rules(repo_path=str(tmp_path))
+        assert rules["config"]["commit"]["subject_max_length"] == 10
+        assert rules["config"]["commit"]["subject_min_length"] == 4
+
+        result = server.validate_commit_message(message, repo_path=str(tmp_path))
+        assert result["status"] == "fail"
+        assert [c["status"] for c in result["checks"] if c["rule_id"] == "CC004"] == ["fail"]
+
+        result = server.validate_commit_message(
+            message, repo_path=str(tmp_path), config={"commit": {"subject_max_length": 40}}
+        )
+        assert result["status"] == "pass"
+        assert [c["status"] for c in result["checks"] if c["rule_id"] == "CC004"] == ["pass"]
+
+    def test_environment_notices_are_returned_once_per_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _repo_with_commit(tmp_path, "feat: add tests")
+        notice = {"setting": "CCHK_SUBJECT_MAX_LENGTH", "message": "invalid value"}
+
+        # Versions differ on which invalid settings are errors rather than notices.
+        def parse_env_vars(notices: list[dict[str, str]]) -> dict[str, object]:
+            notices.append(notice)
+            return {}
+
+        monkeypatch.setattr(ConfigMerger, "parse_env_vars", parse_env_vars)
+        assert server.describe_validation_rules()["notices"] == [notice]
+        assert server.validate_commit_message("feat: add tests")["notices"] == [notice]
+        assert server.validate_repository_state(repo_path=str(repo))["notices"] == [notice]
+
+    def test_invalid_file_size_reports_the_disabled_rule_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _repo_with_commit(tmp_path, "feat: add tests")
+        monkeypatch.setenv("CCHK_FILES_MAX_SIZE", "not-a-size")
+        rules = server.describe_validation_rules(repo_path=str(repo))
+        assert [n["setting"] for n in rules["notices"]] == ["[files] max_size"]
+        assert "CC302" in rules["notices"][0]["message"]
+        result = server.validate_repository_state(repo_path=str(repo))
+        assert result["notices"] == rules["notices"]
+        corrected = server.describe_validation_rules(
+            repo_path=str(repo), config={"files": {"max_size": "1MB"}}
+        )
+        assert corrected["notices"] == []
+        assert any(r["rule_id"] == "CC302" for r in corrected["enabled_rules"])
+
+    def test_rejected_environment_value_is_a_tool_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def reject(notices: list[dict[str, str]]) -> None:
+            raise ValueError("CCHK_SUBJECT_MAX_LENGTH: not an integer")
+
+        monkeypatch.setattr(ConfigMerger, "parse_env_vars", reject)
+        with pytest.raises(ToolError, match="CCHK_SUBJECT_MAX_LENGTH"):
+            server.validate_commit_message("feat: add tests")
+
 
 class TestDescribeValidationRules:
     def test_returns_all_keys(self, tmp_path: Path) -> None:

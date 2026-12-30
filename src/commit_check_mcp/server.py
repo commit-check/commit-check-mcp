@@ -8,12 +8,19 @@ import subprocess
 import threading
 from collections.abc import Callable, Collection
 from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
 from importlib.metadata import version
 from pathlib import Path
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, ParamSpec, TypeVar
 
 from commit_check import __version__ as commit_check_version
-from commit_check.config_merger import deep_merge, get_default_config, load_toml_config
+from commit_check.config_merger import (
+    ConfigMerger,
+    deep_merge,
+    get_default_config,
+    load_toml_config,
+)
 from commit_check.engine import (
     CheckOutcome,
     ValidationContext,
@@ -50,8 +57,9 @@ mcp = MCPServer("commit-check-mcp", instructions=INSTRUCTIONS, version=__version
 # The result every validate_* tool returns, described once and spliced into each
 # tool description where its docstring says ``{result_shape}``.
 RESULT_SHAPE = (
-    "Returns {status, warnings, checks[]}. status is 'pass', 'fail' or 'skip': only 'fail' is a "
-    "rejection; 'skip' means every check skipped, so nothing was validated and the result is not "
+    "Returns {status, warnings, checks[], notices[]}. See notices for ignored "
+    "settings. status is 'pass', 'fail' or 'skip': only 'fail' is a rejection; "
+    "'skip' means every check skipped, so nothing was validated and the result is not "
     "approval. warnings is the number of checks with status 'warn'. Each check has: rule_id "
     "(stable rule id, e.g. 'CC001'); check (rule name, e.g. 'message'); status 'pass' | 'fail' | "
     "'warn' | 'skip' ('warn' = the config lists the check under warn, so the finding is reported "
@@ -97,7 +105,7 @@ ConfigParam = Annotated[
     Field(
         description=(
             "Inline commit-check config overrides as a JSON object, merged on top of the built-in "
-            'defaults and any config file, e.g. {"warn": ["message"]} or '
+            'defaults, config file and CCHK_* environment variables, e.g. {"warn": ["message"]} or '
             '{"commit": {"require_body": true}}.'
         )
     ),
@@ -193,6 +201,31 @@ def _normalize_config(config: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(config, dict):
         raise ToolError("config must be an object/dictionary when provided")
     return config
+
+
+# One tool call may load the config and build rules for several targets.
+# Keep diagnostics local to that call, including when tools run concurrently.
+_NOTICES: ContextVar[list[dict[str, str]] | None] = ContextVar("notices", default=None)
+_P = ParamSpec("_P")
+
+
+def _with_notices(fn: Callable[_P, dict[str, Any]]) -> Callable[_P, dict[str, Any]]:
+    @wraps(fn)
+    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> dict[str, Any]:
+        notices: list[dict[str, str]] = []
+        token = _NOTICES.set(notices)
+        try:
+            result = fn(*args, **kwargs)
+        finally:
+            _NOTICES.reset(token)
+
+        unique = []
+        for notice in notices:
+            if notice not in unique:
+                unique.append(notice)
+        return {**result, "notices": unique}
+
+    return wrapped
 
 
 def _normalize_repo_path(repo_path: str | None) -> Path | None:
@@ -303,13 +336,14 @@ def _merge_config(
     repo_path: Path | None = None,
     config_path: str | None = None,
 ) -> dict[str, Any]:
-    """Merge repository config and user config on top of commit-check defaults."""
+    """Apply repository config, then environment and inline overrides, to the defaults."""
     merged = get_default_config()
     try:
         with _working_directory(repo_path):
             loaded_config = load_toml_config(config_path or "")
         if loaded_config:
             deep_merge(merged, loaded_config)
+        deep_merge(merged, ConfigMerger.parse_env_vars(_NOTICES.get()))
         if config:
             deep_merge(merged, config)
     except ValueError as e:
@@ -322,7 +356,7 @@ def _merge_config(
 def _build_rules(config: dict[str, Any]) -> list[ValidationRule]:
     """Build commit-check rules, reporting a rejected config as a tool error."""
     try:
-        return RuleBuilder(config).build_all_rules()
+        return RuleBuilder(config, notices=_NOTICES.get()).build_all_rules()
     except ValueError as e:
         raise ToolError(f"invalid commit-check config: {e}") from e
 
@@ -595,6 +629,7 @@ def server_health() -> dict[str, str]:
 
 
 @_tool("Validate commit message")
+@_with_notices
 def validate_commit_message(
     message: MessageParam,
     config: ConfigParam = None,
@@ -623,6 +658,7 @@ def validate_commit_message(
 
 
 @_tool("Validate branch name")
+@_with_notices
 def validate_branch_name(
     branch: BranchParam = None,
     config: ConfigParam = None,
@@ -652,6 +688,7 @@ def validate_branch_name(
 
 
 @_tool("Validate author info")
+@_with_notices
 def validate_author_info(
     author_name: AuthorNameParam = None,
     author_email: AuthorEmailParam = None,
@@ -690,6 +727,7 @@ def validate_author_info(
 
 
 @_tool("Validate push safety", fetches=True)
+@_with_notices
 def validate_push_safety(
     push_refs: PushRefsParam = None,
     config: ConfigParam = None,
@@ -724,6 +762,7 @@ def validate_push_safety(
 
 
 @_tool("Validate commit context")
+@_with_notices
 def validate_commit_context(
     message: OptionalMessageParam = None,
     branch: BranchParam = None,
@@ -775,6 +814,7 @@ def validate_commit_context(
 
 
 @_tool("Validate repository state", fetches=True)
+@_with_notices
 def validate_repository_state(
     repo_path: Annotated[
         str | None,
@@ -879,18 +919,19 @@ def validate_repository_state(
 
 
 @_tool("Describe validation rules")
+@_with_notices
 def describe_validation_rules(
     config: ConfigParam = None,
     repo_path: RepoPathParam = None,
     config_path: ConfigPathParam = None,
 ) -> dict[str, Any]:
     """Return the commit-check rules that are in effect after merging the built-in defaults, the
-    repository's config file (or config_path) and the inline config overrides. Read-only, no side
-    effects.
+    repository's config file (or config_path), CCHK_* environment variables and inline config
+    overrides, in that order. Read-only, no side effects.
 
     Returns {commit_check_version, config (the merged config), supported_checks (every check name
-    commit-check knows), enabled_rules[]} where each enabled rule carries its check name, config
-    and pattern details.
+    commit-check knows), enabled_rules[], notices[]}. Each enabled rule carries its check name,
+    config and pattern details. Notices list ignored settings.
 
     Use this before writing a commit message or branch name to learn the expected format instead
     of guessing, and to debug why a validation failed or was skipped.
