@@ -1367,6 +1367,7 @@ class TestToolMetadata:
         description = tool.input_schema["properties"]["push_refs"]["description"]
         assert "<local_ref> <local_sha> <remote_ref> <remote_sha>" in description
         assert "40 zeros" in description
+        assert "64 in a SHA-256 repository" in description
         assert "upstream" in description
         assert "non-empty when provided" in description
         assert "tool error, not a pass" in description
@@ -1519,6 +1520,69 @@ class TestPushRefsMustResolve:
             repo_path=str(repo),
         )
         assert result["status"] == "pass"
+
+
+def _sha256_repo_with_two_commits(root: Path) -> Path:
+    repo = root / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "--object-format=sha256", "-b", "main")
+    (repo / "file.txt").write_text("content\n")
+    _git(repo, "add", "file.txt")
+    _git(repo, "commit", "-q", "-m", "feat: first")
+    (repo / "file.txt").write_text("more\n")
+    _git(repo, "commit", "-q", "-am", "feat: second")
+    return repo
+
+
+class TestPushRefsInASha256Repository:
+    # A SHA-256 repository writes 64-character ids, and 64 zeroes where a
+    # SHA-1 repository writes 40.
+    ZERO_SHA256 = "0" * 64
+
+    def test_new_branch_passes(self, tmp_path: Path) -> None:
+        repo = _sha256_repo_with_two_commits(tmp_path)
+        head = _rev(repo, "HEAD")
+        assert len(head) == 64
+        result = _call_tool(
+            "validate_push_safety",
+            push_refs=f"refs/heads/topic {head} refs/heads/topic {self.ZERO_SHA256}",
+            repo_path=str(repo),
+        )
+        assert result.structured_content["status"] == "pass"
+
+    def test_new_tag_and_deletion_pass(self, tmp_path: Path) -> None:
+        repo = _sha256_repo_with_two_commits(tmp_path)
+        head, parent = _rev(repo, "HEAD"), _rev(repo, "HEAD~1")
+        result = server.validate_push_safety(
+            push_refs=(
+                f"refs/tags/v1 {head} refs/tags/v1 {self.ZERO_SHA256}\n"
+                f"(delete) {self.ZERO_SHA256} refs/heads/gone {parent}"
+            ),
+            repo_path=str(repo),
+        )
+        assert result["status"] == "pass"
+
+    def test_fast_forward_passes_and_rewriting_fails(self, tmp_path: Path) -> None:
+        repo = _sha256_repo_with_two_commits(tmp_path)
+        head, parent = _rev(repo, "HEAD"), _rev(repo, "HEAD~1")
+        forward = server.validate_push_safety(
+            push_refs=f"refs/heads/main {head} refs/heads/main {parent}",
+            repo_path=str(repo),
+        )
+        rewrite = server.validate_push_safety(
+            push_refs=f"refs/heads/main {parent} refs/heads/main {head}",
+            repo_path=str(repo),
+        )
+        assert (forward["status"], rewrite["status"]) == ("pass", "fail")
+
+    def test_unknown_sha_is_still_a_tool_error(self, tmp_path: Path) -> None:
+        repo = _sha256_repo_with_two_commits(tmp_path)
+        head, unknown = _rev(repo, "HEAD"), "ab" * 32
+        with pytest.raises(ToolError, match=f"push_refs: {unknown} is not a commit"):
+            server.validate_push_safety(
+                push_refs=f"refs/heads/main {head} refs/heads/main {unknown}",
+                repo_path=str(repo),
+            )
 
 
 # ---------------------------------------------------------------------------
