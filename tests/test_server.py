@@ -1694,11 +1694,13 @@ class TestAiAuthorJudgesThePassedAuthor:
         monkeypatch.setenv("GIT_AUTHOR_NAME", "Claude")
         monkeypatch.setenv("GIT_AUTHOR_EMAIL", "noreply@anthropic.com")
         result = server.validate_author_info(
-            author_name="Alice", author_email="alice@example.com", config=self.FORBID
+            author_name="Alice",
+            author_email="alice@users.noreply.github.com",
+            config=self.FORBID,
         )
         (cc017,) = self._cc017(result)
         assert result["status"] == "pass"
-        assert cc017["value"] == "Alice <alice@example.com>"
+        assert cc017["value"] == "Alice <alice@users.noreply.github.com>"
         # The server's own author is back once the call returns.
         assert os.environ["GIT_AUTHOR_NAME"] == "Claude"
 
