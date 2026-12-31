@@ -183,8 +183,9 @@ PushRefsParam = Annotated[
         description=(
             "Refs about to be pushed, in git pre-push hook stdin format, one ref per line: "
             "'<local_ref> <local_sha> <remote_ref> <remote_sha>', e.g. "
-            "'refs/heads/main 1a2b3c... refs/heads/main 9f8e7d...'. A remote_sha of 40 zeros "
-            "means a new branch (never a force push). Every other SHA must resolve to a commit in "
+            "'refs/heads/main 1a2b3c... refs/heads/main 9f8e7d...'. An all-zero remote_sha "
+            "(40 zeros, or 64 in a SHA-256 repository) means a new branch (never a force push). "
+            "Every other SHA must resolve to a commit in "
             "repo_path (the check runs git merge-base and may fetch the remote ref first); a SHA "
             "that still cannot be resolved is a tool error, not a pass, so fetch it first. Omit to "
             "check the current branch of repo_path against its upstream instead. Must be non-empty "
@@ -434,9 +435,6 @@ def _validate_branch(
         )
 
 
-ZERO_SHA = "0" * 40
-
-
 def _require_push_shas_resolvable(push_refs: str) -> None:
     """Fail when a pushed SHA is not a commit in the current working directory.
 
@@ -445,15 +443,16 @@ def _require_push_shas_resolvable(push_refs: str) -> None:
     after commit-check's own attempt to fetch the remote ref, the rule falls
     through to PASS. Nothing was judged in that case, so the pass must not
     reach the caller. This runs after the rule, so a SHA the rule's fetch
-    brought in counts as resolved. The 40-zero placeholder for a new branch is
-    not a commit and is skipped.
+    brought in counts as resolved. The all-zero placeholder for a new branch
+    or a deletion (40 zeroes under SHA-1, 64 under SHA-256) is not a commit
+    and is skipped.
     """
     for line in push_refs.splitlines():
         parts = line.split()
         if len(parts) < 4:
             continue
         for sha in (parts[1], parts[3]):
-            if sha == ZERO_SHA:
+            if set(sha) == {"0"}:
                 continue
             try:
                 result = subprocess.run(
